@@ -44,18 +44,18 @@ docs/              quizly-api-v1.patch: reference Rails implementation of the AP
 
 ## Download a build for your phone (GitHub Actions)
 
-| Workflow            | File                                  | Runs on                                             | Artifact             |
-|---------------------|---------------------------------------|-----------------------------------------------------|----------------------|
-| CI                  | `.github/workflows/ci.yml`            | pull requests, push to `main`                       | none (analyze + test) |
-| Build Android APK   | `.github/workflows/build-android.yml` | **every push** (any branch), `v*` tags, manual run  | `quizly-android-apk` |
-| Build iOS IPA       | `.github/workflows/build-ios.yml`     | **manual run only**                                 | `quizly-ios-ipa`     |
+| Workflow               | File                              | Runs on                                                 | Artifact             |
+|------------------------|-----------------------------------|---------------------------------------------------------|----------------------|
+| CI & Android APK       | `.github/workflows/ci.yml`        | pull requests, push to `main`, `v*` tags, manual run    | `quizly-android-apk` |
+| Build iOS IPA          | `.github/workflows/build-ios.yml` | **manual run only**                                     | `quizly-ios-ipa`     |
 
-GitHub only shows **Run workflow** for workflows that exist on the default branch (`main`). Merge this PR first if
-you want to start the iOS build or a manual Android build.
+`ci.yml` runs *Analyze & test* first, then *Android APK* builds and uploads the APK. A `v*` tag also attaches it to a
+GitHub Release. GitHub only shows **Run workflow** for workflows that exist on the default branch (`main`). Until this PR
+is merged, open the pull request's **Checks** tab to download the APK.
 
 ### Install the APK on an Android phone, step by step
 
-1. On GitHub, go to **Actions → Build Android APK** and open the newest run with a green check for your branch.
+1. On GitHub, go to **Actions → CI & Android APK** and open the newest run with a green check (or use the PR's **Checks** tab).
    To build on demand, click **Run workflow**, pick the branch, and choose mode `mock` (or `live` plus an `https://` URL).
 2. Scroll to **Artifacts** and download **quizly-android-apk**. You get a `.zip` file.
 3. Unzip it. Inside is `quizly-mock-<run>.apk`.
