@@ -1,6 +1,8 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:quizly_mobile/core/api_client.dart';
 import 'package:quizly_mobile/core/api_exception.dart';
 
 import '../support/fake_api.dart';
@@ -58,5 +60,21 @@ void main() {
   test('throws NetworkException when the server is unreachable', () async {
     api.offline = true;
     await expectLater(api.client().get('/decks'), throwsA(isA<NetworkException>()));
+  });
+
+  test('explains when the server is a website without the mobile API (HTML 404)', () async {
+    api.on('POST', '/api/v1/session', (_) => http.Response('<html>Not Found</html>', 404));
+
+    await expectLater(
+      api.client().post('/session'),
+      throwsA(isA<ApiException>()
+          .having((e) => e.code, 'code', 'unexpected_response')
+          .having((e) => e.message, 'message', ApiClient.noApiMessage)),
+    );
+  });
+
+  test('rejects an HTML page served with 200 instead of JSON', () async {
+    api.on('GET', '/api/v1/decks', (_) => http.Response('<html>Login</html>', 200));
+    await expectLater(api.client().get('/decks'), throwsA(isA<ApiException>()));
   });
 }

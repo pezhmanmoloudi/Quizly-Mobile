@@ -44,33 +44,53 @@ docs/              quizly-api-v1.patch: reference Rails implementation of the AP
 
 ## Download a build for your phone (GitHub Actions)
 
-The **Build mobile apps** workflow runs on every push to `main`, on every pull request, on `v*` tags, and when you start it by hand.
+| Workflow            | File                                  | Runs on                                             | Artifact             |
+|---------------------|---------------------------------------|-----------------------------------------------------|----------------------|
+| CI                  | `.github/workflows/ci.yml`            | pull requests, push to `main`                       | none (analyze + test) |
+| Build Android APK   | `.github/workflows/build-android.yml` | **every push** (any branch), `v*` tags, manual run  | `quizly-android-apk` |
+| Build iOS IPA       | `.github/workflows/build-ios.yml`     | **manual run only**                                 | `quizly-ios-ipa`     |
 
-1. On GitHub, open **Actions → Build mobile apps**, then pick the latest green run. To start one yourself, click **Run workflow**
-   (mode `mock`, or `live` plus a backend URL).
-2. Under **Artifacts**, download:
-   - `quizly-android-apk`: a zip containing `quizly-mock-<run>.apk`
-   - `quizly-ios-ipa`: a zip containing the `.ipa`
-3. Pushing a tag such as `v0.1.0` also attaches both files to a GitHub **Release**, which is easier to open on a phone.
+GitHub only shows **Run workflow** for workflows that exist on the default branch (`main`). Merge this PR first if
+you want to start the iOS build or a manual Android build.
 
-### Install the APK on Android
+### Install the APK on an Android phone, step by step
 
-1. Copy the `.apk` to the phone (unzip first), or open the Release page on the phone.
-2. Tap it and allow **Install unknown apps** for your browser or file manager when Android asks.
-3. Without signing secrets, every CI build is signed with a different throwaway key. **Uninstall the old version
-   first**, or Android shows "App not installed". Add the Android secrets below to fix this.
+1. On GitHub, go to **Actions → Build Android APK** and open the newest run with a green check for your branch.
+   To build on demand, click **Run workflow**, pick the branch, and choose mode `mock` (or `live` plus an `https://` URL).
+2. Scroll to **Artifacts** and download **quizly-android-apk**. You get a `.zip` file.
+3. Unzip it. Inside is `quizly-mock-<run>.apk`.
+4. Get the APK onto the phone. You can email it to yourself, upload it to Google Drive, or use a USB cable
+   (on a Mac, use Android File Transfer). Or open the GitHub run page directly in the phone's browser and download it there.
+   A Release page is easier on a phone: push a tag such as `v0.1.0` and the APK is attached to it.
+5. On the phone, tap the APK in **Files → Downloads**.
+6. When Android says *"For your security, your phone is not allowed to install unknown apps from this source"*,
+   tap **Settings**, turn on **Allow from this source**, and go back.
+7. Tap **Install**, then **Open**. If Play Protect warns about an unknown app, choose **Install anyway**.
+8. Sign in. In demo mode the login is already filled in (`demo@quizly.app` / `password123`).
 
-With USB debugging on, you can also run `adb install -r quizly-mock-<run>.apk`.
+Updating: until the Android signing secrets are set, each CI build is signed with a different throwaway key.
+**Uninstall the old Quizly app before installing a newer APK**, or Android shows *"App not installed"*.
 
-### Install the IPA on iPhone
+With USB debugging on, you can install from your computer instead: `adb install -r quizly-mock-<run>.apk`.
 
-iOS only installs apps signed for your device. You have two options:
+### Build and install the IPA on an iPhone
 
-- **No Apple Developer account (free):** CI produces `…-unsigned.ipa`. Re-sign and install it with
-  [Sideloadly](https://sideloadly.io) or AltStore using your Apple ID. With a free Apple ID the app stops opening after 7 days.
-- **Apple Developer Program ($99/year):** add the iOS secrets below. CI then produces a signed **Ad Hoc** IPA
-  (`release-testing`) for the devices registered in your provisioning profile. Install it with Apple Configurator, Finder
-  (drag it onto the device), or an OTA link. For TestFlight, set the `IOS_EXPORT_METHOD` variable to `app-store-connect`.
+1. Go to **Actions → Build iOS IPA → Run workflow** and pick:
+   - `signing`: `auto` (signed if all secrets exist, otherwise unsigned), `signed` (fails with a list of the missing
+     secrets), or `unsigned`
+   - `api_mode`: `mock` (or `live` plus a URL)
+2. The **Preflight** step writes a table to the run summary: Xcode version, the dependency manager (Swift Package
+   Manager, so no CocoaPods; if an `ios/Podfile` ever appears it runs `pod install`, or fails clearly if CocoaPods is
+   missing), which signing secrets are missing, and whether the output is signed or unsigned. Missing secrets
+   show up as a warning, or as an error when `signing=signed`. They never fail silently.
+3. Download **quizly-ios-ipa** from **Artifacts**.
+4. Install it:
+   - **Unsigned** (`…-unsigned.ipa`, no Apple Developer account): open it in [Sideloadly](https://sideloadly.io) or
+     AltStore on your computer, sign in with your Apple ID, and install it on the connected iPhone. Then on the phone go to
+     **Settings → General → VPN & Device Management**, trust your Apple ID, and turn on **Developer Mode**
+     (**Settings → Privacy & Security**). With a free Apple ID the app stops opening after 7 days.
+   - **Signed Ad Hoc** (Apple Developer Program): the iPhone's UDID must be in the provisioning profile. Install the
+     IPA with Apple Configurator, or in Finder by dragging it onto the device.
 
 ### Optional secrets and variables (repo → Settings → Secrets and variables → Actions)
 

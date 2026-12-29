@@ -70,20 +70,20 @@ class ApiClient {
     throw exception;
   }
 
+  static const noApiMessage =
+      'This server did not answer like the Quizly mobile API (/api/v1). Use demo mode or a server that has the API.';
+
   Map<String, dynamic> _decode(http.Response response) {
     if (response.body.isEmpty) return {};
     try {
       final decoded = jsonDecode(utf8.decode(response.bodyBytes));
       return decoded is Map<String, dynamic> ? decoded : {};
     } on FormatException {
-      if (response.statusCode >= 500) {
-        throw ApiException(
-          statusCode: response.statusCode,
-          code: 'server_error',
-          message: 'The Quizly server had a problem. Please try again.',
-        );
-      }
-      return {};
+      throw ApiException(
+        statusCode: response.statusCode,
+        code: 'unexpected_response',
+        message: response.statusCode >= 500 ? 'The Quizly server had a problem. Please try again.' : noApiMessage,
+      );
     }
   }
 }
