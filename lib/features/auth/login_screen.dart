@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/api_exception.dart';
+import '../../core/config.dart';
 import 'auth_controller.dart';
 
 class LoginScreen extends ConsumerStatefulWidget {
@@ -13,8 +14,8 @@ class LoginScreen extends ConsumerStatefulWidget {
 
 class _LoginScreenState extends ConsumerState<LoginScreen> {
   final _formKey = GlobalKey<FormState>();
-  final _email = TextEditingController();
-  final _password = TextEditingController();
+  final _email = TextEditingController(text: AppConfig.isMock ? 'demo@quizly.app' : '');
+  final _password = TextEditingController(text: AppConfig.isMock ? 'password123' : '');
   final _confirmation = TextEditingController();
   bool _signUp = false;
   bool _busy = false;
@@ -72,6 +73,19 @@ class _LoginScreenState extends ConsumerState<LoginScreen> {
                         textAlign: TextAlign.center,
                       ),
                       const SizedBox(height: 32),
+                      if (AppConfig.isMock) ...[
+                        const Card(
+                          child: ListTile(
+                            leading: Icon(Icons.science_outlined),
+                            title: Text('Demo mode'),
+                            subtitle: Text(
+                              'Quizly has no mobile API yet, so this build uses sample data stored on the phone. '
+                              'Any email and a password of 8+ characters works.',
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 16),
+                      ],
                       TextFormField(
                         key: const Key('email'),
                         controller: _email,

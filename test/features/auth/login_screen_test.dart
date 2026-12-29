@@ -67,6 +67,7 @@ void main() {
 
   testWidgets('validates the form before calling the API', (tester) async {
     await pumpApp(tester);
+    await tester.enterText(find.byKey(const Key('email')), '');
 
     await tester.tap(find.text('Sign in'));
     await tester.pumpAndSettle();

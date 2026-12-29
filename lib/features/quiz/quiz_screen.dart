@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/api_exception.dart';
+import '../../core/mock/simulate_offline_button.dart';
 import '../decks/deck.dart';
 import 'question_view.dart';
 import 'quiz_controller.dart';
@@ -66,6 +67,7 @@ class _QuizScreenState extends ConsumerState<QuizScreen> with WidgetsBindingObse
     return Scaffold(
       appBar: AppBar(
         title: Text(widget.deck.name),
+        actions: const [SimulateOfflineButton()],
         bottom: session == null
             ? null
             : PreferredSize(

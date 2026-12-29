@@ -2,6 +2,8 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/api_exception.dart';
+import '../../core/config.dart';
+import '../../core/mock/simulate_offline_button.dart';
 import '../auth/auth_controller.dart';
 import '../quiz/quiz_screen.dart';
 import 'deck.dart';
@@ -16,8 +18,9 @@ class DeckListScreen extends ConsumerWidget {
       length: 2,
       child: Scaffold(
         appBar: AppBar(
-          title: const Text('Quizly'),
+          title: const Text(AppConfig.isMock ? 'Quizly · Demo' : 'Quizly'),
           actions: [
+            const SimulateOfflineButton(),
             IconButton(
               tooltip: 'Sign out',
               icon: const Icon(Icons.logout),

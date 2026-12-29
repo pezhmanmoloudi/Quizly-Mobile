@@ -1,0 +1,1115 @@
+From b3f9bf61aa7ae0a560c9332ccafe5c6782bd2847 Mon Sep 17 00:00:00 2001
+From: Pejman Mowloudi <pejmanmowloudi@gmail.com>
+Date: Tue, 29 Dec 2026 14:59:13 +0330
+Subject: [PATCH] Add /api/v1 JSON API for the mobile app
+
+Token auth (signed Session ids, 90-day TTL, revocable), decks list/show,
+test sessions (create/resume/show) and answers with question_index for
+idempotent offline retries. Answer grading moved into
+Decks::TestAnswerService and shared with the web TestAnswersController.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ app/controllers/api/v1/answers_controller.rb  | 15 +++
+ app/controllers/api/v1/base_controller.rb     | 55 +++++++++++
+ app/controllers/api/v1/decks_controller.rb    | 18 ++++
+ app/controllers/api/v1/me_controller.rb       |  9 ++
+ .../api/v1/registrations_controller.rb        | 20 ++++
+ app/controllers/api/v1/sessions_controller.rb | 23 +++++
+ .../api/v1/test_sessions_controller.rb        | 41 +++++++++
+ app/controllers/test_answers_controller.rb    | 15 +--
+ app/services/decks/test_answer_service.rb     | 48 ++++++++++
+ app/views/api/v1/answers/create.json.jbuilder | 12 +++
+ app/views/api/v1/decks/_deck.json.jbuilder    |  7 ++
+ app/views/api/v1/decks/index.json.jbuilder    |  6 ++
+ app/views/api/v1/decks/show.json.jbuilder     |  1 +
+ app/views/api/v1/me/show.json.jbuilder        |  1 +
+ .../api/v1/sessions/create.json.jbuilder      |  2 +
+ .../test_sessions/_test_session.json.jbuilder |  9 ++
+ .../api/v1/test_sessions/show.json.jbuilder   |  1 +
+ app/views/api/v1/users/_user.json.jbuilder    |  1 +
+ config/locales/ar.yml                         |  7 ++
+ config/locales/ckb.yml                        |  7 ++
+ config/locales/de.yml                         |  7 ++
+ config/locales/en.yml                         |  7 ++
+ config/locales/es.yml                         |  7 ++
+ config/locales/fa.yml                         |  7 ++
+ config/locales/fr.yml                         |  7 ++
+ config/locales/pt.yml                         |  7 ++
+ config/locales/ru.yml                         |  7 ++
+ config/locales/tr.yml                         |  7 ++
+ config/routes.rb                              | 14 +++
+ spec/requests/api/v1/answers_spec.rb          | 78 ++++++++++++++++
+ spec/requests/api/v1/decks_spec.rb            | 77 ++++++++++++++++
+ spec/requests/api/v1/registrations_spec.rb    | 23 +++++
+ spec/requests/api/v1/sessions_spec.rb         | 74 +++++++++++++++
+ spec/requests/api/v1/test_sessions_spec.rb    | 92 +++++++++++++++++++
+ .../decks/test_answer_service_spec.rb         | 40 ++++++++
+ spec/support/api_helpers.rb                   | 15 +++
+ 36 files changed, 757 insertions(+), 10 deletions(-)
+ create mode 100644 app/controllers/api/v1/answers_controller.rb
+ create mode 100644 app/controllers/api/v1/base_controller.rb
+ create mode 100644 app/controllers/api/v1/decks_controller.rb
+ create mode 100644 app/controllers/api/v1/me_controller.rb
+ create mode 100644 app/controllers/api/v1/registrations_controller.rb
+ create mode 100644 app/controllers/api/v1/sessions_controller.rb
+ create mode 100644 app/controllers/api/v1/test_sessions_controller.rb
+ create mode 100644 app/services/decks/test_answer_service.rb
+ create mode 100644 app/views/api/v1/answers/create.json.jbuilder
+ create mode 100644 app/views/api/v1/decks/_deck.json.jbuilder
+ create mode 100644 app/views/api/v1/decks/index.json.jbuilder
+ create mode 100644 app/views/api/v1/decks/show.json.jbuilder
+ create mode 100644 app/views/api/v1/me/show.json.jbuilder
+ create mode 100644 app/views/api/v1/sessions/create.json.jbuilder
+ create mode 100644 app/views/api/v1/test_sessions/_test_session.json.jbuilder
+ create mode 100644 app/views/api/v1/test_sessions/show.json.jbuilder
+ create mode 100644 app/views/api/v1/users/_user.json.jbuilder
+ create mode 100644 spec/requests/api/v1/answers_spec.rb
+ create mode 100644 spec/requests/api/v1/decks_spec.rb
+ create mode 100644 spec/requests/api/v1/registrations_spec.rb
+ create mode 100644 spec/requests/api/v1/sessions_spec.rb
+ create mode 100644 spec/requests/api/v1/test_sessions_spec.rb
+ create mode 100644 spec/services/decks/test_answer_service_spec.rb
+ create mode 100644 spec/support/api_helpers.rb
+
+diff --git a/app/controllers/api/v1/answers_controller.rb b/app/controllers/api/v1/answers_controller.rb
+new file mode 100644
+index 0000000..956b3ab
+--- /dev/null
++++ b/app/controllers/api/v1/answers_controller.rb
+@@ -0,0 +1,15 @@
++module Api
++  module V1
++    class AnswersController < BaseController
++      def create
++        @test_session = Current.user.test_sessions.find(params[:test_session_id])
++        @result = Decks::TestAnswerService.call(
++          test_session:   @test_session,
++          answer:         params[:answer].to_s,
++          question_index: params.require(:question_index)
++        )
++        render :create, status: @result.out_of_sync? ? :conflict : :ok
++      end
++    end
++  end
++end
+diff --git a/app/controllers/api/v1/base_controller.rb b/app/controllers/api/v1/base_controller.rb
+new file mode 100644
+index 0000000..1a1aae6
+--- /dev/null
++++ b/app/controllers/api/v1/base_controller.rb
+@@ -0,0 +1,55 @@
++module Api
++  module V1
++    class BaseController < ActionController::API
++      include AbstractController::Translation
++      include ActionController::HttpAuthentication::Token::ControllerMethods
++      include Pagy::Method
++      include Pundit::Authorization
++
++      TOKEN_PURPOSE = :api_token
++      SESSION_TTL   = 90.days
++
++      before_action :authenticate
++      before_action :set_locale
++
++      rescue_from ActiveRecord::RecordNotFound,       with: :render_not_found
++      rescue_from Pundit::NotAuthorizedError,         with: :render_forbidden
++      rescue_from ActionController::ParameterMissing, with: :render_bad_request
++
++      def self.allow_unauthenticated_access(**options)
++        skip_before_action :authenticate, **options
++      end
++
++      private
++
++      def pundit_user = Current.user
++
++      def authenticate
++        Current.session = authenticate_with_http_token { |token, _| find_session_by_token(token) }
++        render_error(:unauthorized, :unauthorized) unless Current.session
++      end
++
++      def find_session_by_token(token)
++        Session.where("created_at > ?", SESSION_TTL.ago).find_signed(token, purpose: TOKEN_PURPOSE)
++      end
++
++      def issue_token_for(user)
++        user.sessions.create!(user_agent: request.user_agent, ip_address: request.remote_ip)
++            .signed_id(purpose: TOKEN_PURPOSE)
++      end
++
++      def set_locale
++        locale = Current.user&.locale.to_s
++        I18n.locale = Language::LANGUAGES.key?(locale) ? locale : I18n.default_locale
++      end
++
++      def render_error(status, code, message = t("api.errors.#{code}"), **extra)
++        render json: { error: { code: code, message: message, **extra } }, status: status
++      end
++
++      def render_not_found  = render_error(:not_found, :not_found)
++      def render_forbidden  = render_error(:forbidden, :forbidden, t("errors.not_authorized.flash"))
++      def render_bad_request(error) = render_error(:bad_request, :bad_request, param: error.param)
++    end
++  end
++end
+diff --git a/app/controllers/api/v1/decks_controller.rb b/app/controllers/api/v1/decks_controller.rb
+new file mode 100644
+index 0000000..63ae942
+--- /dev/null
++++ b/app/controllers/api/v1/decks_controller.rb
+@@ -0,0 +1,18 @@
++module Api
++  module V1
++    class DecksController < BaseController
++      PER_PAGE = 20
++
++      def index
++        scope = params[:scope] == "explore" ? Deck.discoverable.popular : Current.user.decks.order(updated_at: :desc)
++        scope = scope.search(params[:q]) if params[:q].present?
++        @pagy, @decks = pagy(scope.includes(:user), limit: PER_PAGE)
++      end
++
++      def show
++        @deck = Deck.find(params[:id])
++        authorize @deck, :show?
++      end
++    end
++  end
++end
+diff --git a/app/controllers/api/v1/me_controller.rb b/app/controllers/api/v1/me_controller.rb
+new file mode 100644
+index 0000000..2477618
+--- /dev/null
++++ b/app/controllers/api/v1/me_controller.rb
+@@ -0,0 +1,9 @@
++module Api
++  module V1
++    class MeController < BaseController
++      def show
++        @user = Current.user
++      end
++    end
++  end
++end
+diff --git a/app/controllers/api/v1/registrations_controller.rb b/app/controllers/api/v1/registrations_controller.rb
+new file mode 100644
+index 0000000..197765e
+--- /dev/null
++++ b/app/controllers/api/v1/registrations_controller.rb
+@@ -0,0 +1,20 @@
++module Api
++  module V1
++    class RegistrationsController < BaseController
++      allow_unauthenticated_access only: :create
++      rate_limit to: 10, within: 3.minutes, only: :create,
++                 with: -> { render_error(:too_many_requests, :rate_limited, t("registrations.errors.rate_limited")) }
++
++      def create
++        @user = User.new(params.permit(:email_address, :password, :password_confirmation))
++        if @user.save
++          @token = issue_token_for(@user)
++          render "api/v1/sessions/create", status: :created
++        else
++          render_error(:unprocessable_content, :validation_failed, @user.errors.full_messages.to_sentence,
++                       fields: @user.errors.to_hash)
++        end
++      end
++    end
++  end
++end
+diff --git a/app/controllers/api/v1/sessions_controller.rb b/app/controllers/api/v1/sessions_controller.rb
+new file mode 100644
+index 0000000..7482bbe
+--- /dev/null
++++ b/app/controllers/api/v1/sessions_controller.rb
+@@ -0,0 +1,23 @@
++module Api
++  module V1
++    class SessionsController < BaseController
++      allow_unauthenticated_access only: :create
++      rate_limit to: 10, within: 3.minutes, only: :create,
++                 with: -> { render_error(:too_many_requests, :rate_limited, t("sessions.errors.rate_limited")) }
++
++      def create
++        if (@user = User.authenticate_by(params.permit(:email_address, :password)))
++          @token = issue_token_for(@user)
++          render :create, status: :created
++        else
++          render_error(:unauthorized, :invalid_credentials, t("sessions.errors.invalid"))
++        end
++      end
++
++      def destroy
++        Current.session.destroy
++        head :no_content
++      end
++    end
++  end
++end
+diff --git a/app/controllers/api/v1/test_sessions_controller.rb b/app/controllers/api/v1/test_sessions_controller.rb
+new file mode 100644
+index 0000000..d26df5f
+--- /dev/null
++++ b/app/controllers/api/v1/test_sessions_controller.rb
+@@ -0,0 +1,41 @@
++module Api
++  module V1
++    class TestSessionsController < BaseController
++      def create
++        deck = Deck.find(params[:deck_id])
++        authorize deck, :test?
++        return render_error(:locked, :locked) unless unlocked?(deck)
++
++        flashcards = deck.flashcards.to_a
++        if flashcards.empty?
++          return render_error(:unprocessable_content, :empty_deck, t("study_modes.test.empty_description"))
++        end
++
++        @test_session = Decks::TestSessionService.find_or_create(
++          deck:       deck,
++          user:       Current.user,
++          session_id: resumable_session_id(deck),
++          flashcards: flashcards
++        )
++        render :show, status: :created
++      end
++
++      def show
++        @test_session = Current.user.test_sessions.find(params[:id])
++      end
++
++      private
++
++      def unlocked?(deck)
++        !Decks::AccessService.evaluate(deck:, user: Current.user, session: {}).locked? ||
++          deck.authenticate_password(params[:password].to_s).present?
++      end
++
++      def resumable_session_id(deck)
++        return if ActiveModel::Type::Boolean.new.cast(params[:restart])
++
++        Current.user.test_sessions.where(deck:, finished_at: nil).order(started_at: :desc).pick(:id)
++      end
++    end
++  end
++end
+diff --git a/app/controllers/test_answers_controller.rb b/app/controllers/test_answers_controller.rb
+index a94801a..1e7cc05 100644
+--- a/app/controllers/test_answers_controller.rb
++++ b/app/controllers/test_answers_controller.rb
+@@ -3,21 +3,16 @@ class TestAnswersController < ApplicationController
+     @test_session = find_test_session
+     return head :not_found unless @test_session && !@test_session.finished?
+ 
+-    @question = @test_session.current_question
+-    @correct  = QuestionEngine.check_answer(@question, params[:answer])
++    result       = Decks::TestAnswerService.call(test_session: @test_session, answer: params[:answer])
++    @question    = result.question
++    @correct     = result.correct
+     @user_answer = params[:answer].to_s
+ 
+-    @test_session.increment!(:score) if @correct
+-
+-    if @test_session.last_question?
+-      @test_session.update!(finished_at: Time.current, current_index: @test_session.current_index + 1)
+-      StreakUpdater.call(Current.user)
+-      BadgeAwarder.call(Current.user)
++    if result.finished?
+       session.delete(:test_session_id)
+       @finished = true
+     else
+-      @test_session.increment!(:current_index)
+-      @next_question = @test_session.reload.current_question
++      @next_question = @test_session.current_question
+     end
+ 
+     respond_to do |format|
+diff --git a/app/services/decks/test_answer_service.rb b/app/services/decks/test_answer_service.rb
+new file mode 100644
+index 0000000..bc64bdb
+--- /dev/null
++++ b/app/services/decks/test_answer_service.rb
+@@ -0,0 +1,48 @@
++module Decks
++  class TestAnswerService
++    Result = Data.define(:status, :question, :correct) do
++      def finished?    = status == :finished
++      def out_of_sync? = status == :out_of_sync
++    end
++
++    def self.call(test_session:, answer:, question_index: nil)
++      new(test_session:, answer:, question_index:).call
++    end
++
++    def initialize(test_session:, answer:, question_index:)
++      @test_session   = test_session
++      @answer         = answer
++      @question_index = question_index
++    end
++
++    def call
++      result = @test_session.with_lock { out_of_sync? ? Result.new(status: :out_of_sync, question: nil, correct: nil) : record_answer }
++      award_progress if result.finished?
++      result
++    end
++
++    private
++
++    def out_of_sync?
++      @test_session.finished? || (!@question_index.nil? && @question_index.to_i != @test_session.current_index)
++    end
++
++    def record_answer
++      question = @test_session.current_question
++      correct  = QuestionEngine.check_answer(question, @answer)
++      finished = @test_session.last_question?
++
++      @test_session.score += 1 if correct
++      @test_session.current_index += 1
++      @test_session.finished_at = Time.current if finished
++      @test_session.save!
++
++      Result.new(status: finished ? :finished : :answered, question:, correct:)
++    end
++
++    def award_progress
++      StreakUpdater.call(@test_session.user)
++      BadgeAwarder.call(@test_session.user)
++    end
++  end
++end
+diff --git a/app/views/api/v1/answers/create.json.jbuilder b/app/views/api/v1/answers/create.json.jbuilder
+new file mode 100644
+index 0000000..71f42bd
+--- /dev/null
++++ b/app/views/api/v1/answers/create.json.jbuilder
+@@ -0,0 +1,12 @@
++if @result.out_of_sync?
++  json.error do
++    json.code :out_of_sync
++    json.message t("api.errors.out_of_sync")
++  end
++else
++  json.correct @result.correct
++  json.correct_answer @result.question["correct_answer"]
++end
++json.test_session do
++  json.partial! "api/v1/test_sessions/test_session", test_session: @test_session, with_questions: false
++end
+diff --git a/app/views/api/v1/decks/_deck.json.jbuilder b/app/views/api/v1/decks/_deck.json.jbuilder
+new file mode 100644
+index 0000000..daff739
+--- /dev/null
++++ b/app/views/api/v1/decks/_deck.json.jbuilder
+@@ -0,0 +1,7 @@
++json.extract! deck, :id, :name, :description, :flashcards_count, :visibility, :updated_at
++json.password_protected deck.password_protected?
++json.owned deck.user_id == Current.user.id
++json.owner do
++  json.username deck.user.username
++  json.display_name deck.user.display_name
++end
+diff --git a/app/views/api/v1/decks/index.json.jbuilder b/app/views/api/v1/decks/index.json.jbuilder
+new file mode 100644
+index 0000000..0eccf1c
+--- /dev/null
++++ b/app/views/api/v1/decks/index.json.jbuilder
+@@ -0,0 +1,6 @@
++json.decks @decks, partial: "api/v1/decks/deck", as: :deck
++json.meta do
++  json.page @pagy.page
++  json.next_page @pagy.next
++  json.count @pagy.count
++end
+diff --git a/app/views/api/v1/decks/show.json.jbuilder b/app/views/api/v1/decks/show.json.jbuilder
+new file mode 100644
+index 0000000..adf7f46
+--- /dev/null
++++ b/app/views/api/v1/decks/show.json.jbuilder
+@@ -0,0 +1 @@
++json.deck { json.partial! "api/v1/decks/deck", deck: @deck }
+diff --git a/app/views/api/v1/me/show.json.jbuilder b/app/views/api/v1/me/show.json.jbuilder
+new file mode 100644
+index 0000000..0c139eb
+--- /dev/null
++++ b/app/views/api/v1/me/show.json.jbuilder
+@@ -0,0 +1 @@
++json.user { json.partial! "api/v1/users/user", user: @user }
+diff --git a/app/views/api/v1/sessions/create.json.jbuilder b/app/views/api/v1/sessions/create.json.jbuilder
+new file mode 100644
+index 0000000..fc6dc20
+--- /dev/null
++++ b/app/views/api/v1/sessions/create.json.jbuilder
+@@ -0,0 +1,2 @@
++json.token @token
++json.user { json.partial! "api/v1/users/user", user: @user }
+diff --git a/app/views/api/v1/test_sessions/_test_session.json.jbuilder b/app/views/api/v1/test_sessions/_test_session.json.jbuilder
+new file mode 100644
+index 0000000..3e79efa
+--- /dev/null
++++ b/app/views/api/v1/test_sessions/_test_session.json.jbuilder
+@@ -0,0 +1,9 @@
++json.extract! test_session, :id, :deck_id, :current_index, :questions_total, :score, :started_at, :finished_at
++json.finished test_session.finished?
++json.accuracy test_session.accuracy
++json.elapsed_seconds test_session.elapsed_seconds
++if local_assigns.fetch(:with_questions, true)
++  json.questions test_session.questions.each_with_index.map { |question, index|
++    question.except("correct_answer").merge("index" => index)
++  }
++end
+diff --git a/app/views/api/v1/test_sessions/show.json.jbuilder b/app/views/api/v1/test_sessions/show.json.jbuilder
+new file mode 100644
+index 0000000..aaaa9fe
+--- /dev/null
++++ b/app/views/api/v1/test_sessions/show.json.jbuilder
+@@ -0,0 +1 @@
++json.test_session { json.partial! "api/v1/test_sessions/test_session", test_session: @test_session }
+diff --git a/app/views/api/v1/users/_user.json.jbuilder b/app/views/api/v1/users/_user.json.jbuilder
+new file mode 100644
+index 0000000..4792527
+--- /dev/null
++++ b/app/views/api/v1/users/_user.json.jbuilder
+@@ -0,0 +1 @@
++json.extract! user, :id, :email_address, :username, :display_name, :locale, :current_streak, :longest_streak
+diff --git a/config/locales/ar.yml b/config/locales/ar.yml
+index b51b678..9c5cf63 100644
+--- a/config/locales/ar.yml
++++ b/config/locales/ar.yml
+@@ -1,5 +1,12 @@
+ ---
+ ar:
++  api:
++    errors:
++      unauthorized: "سجّل الدخول للمتابعة."
++      not_found: "تعذّر العثور على هذا العنصر."
++      locked: "هذه المجموعة محمية بكلمة مرور. أدخل كلمة المرور للمتابعة."
++      out_of_sync: "تم تسجيل هذه الإجابة مسبقًا. تمت مزامنة اختبارك."
++      bad_request: "بعض المعلومات المطلوبة مفقودة."
+   nav:
+     home: الرئيسية
+     explore: استكشاف
+diff --git a/config/locales/ckb.yml b/config/locales/ckb.yml
+index 3e67331..59edb9b 100644
+--- a/config/locales/ckb.yml
++++ b/config/locales/ckb.yml
+@@ -1,5 +1,12 @@
+ ---
+ ckb:
++  api:
++    errors:
++      unauthorized: "بۆ بەردەوامبوون بچۆ ژوورەوە."
++      not_found: "ئەم بڕگەیە نەدۆزرایەوە."
++      locked: "ئەم دەستەیە بە تێپەڕەووشە پارێزراوە. بۆ بەردەوامبوون تێپەڕەووشەکە بنووسە."
++      out_of_sync: "ئەم وەڵامە پێشتر تۆمار کراوە. تاقیکردنەوەکەت هاوکات کرا."
++      bad_request: "هەندێک زانیاریی پێویست نییە."
+   nav:
+     home: ماڵەوە
+     explore: گەڕان
+diff --git a/config/locales/de.yml b/config/locales/de.yml
+index daf1ba7..f3e934e 100644
+--- a/config/locales/de.yml
++++ b/config/locales/de.yml
+@@ -1,5 +1,12 @@
+ ---
+ de:
++  api:
++    errors:
++      unauthorized: "Melde dich an, um fortzufahren."
++      not_found: "Dieses Element wurde nicht gefunden."
++      locked: "Dieses Deck ist passwortgeschützt. Gib das Passwort ein, um fortzufahren."
++      out_of_sync: "Diese Antwort wurde bereits gespeichert. Dein Quiz wurde synchronisiert."
++      bad_request: "Erforderliche Angaben fehlen."
+   nav:
+     home: Startseite
+     explore: Entdecken
+diff --git a/config/locales/en.yml b/config/locales/en.yml
+index e97ed6c..8721816 100644
+--- a/config/locales/en.yml
++++ b/config/locales/en.yml
+@@ -1,5 +1,12 @@
+ ---
+ en:
++  api:
++    errors:
++      unauthorized: "Sign in to continue."
++      not_found: "This item could not be found."
++      locked: "This deck is password-protected. Enter its password to continue."
++      out_of_sync: "This answer was already recorded. Your quiz has been synced."
++      bad_request: "Some required information is missing."
+   nav:
+     home: Home
+     explore: Explore
+diff --git a/config/locales/es.yml b/config/locales/es.yml
+index 36d685e..ee095ce 100644
+--- a/config/locales/es.yml
++++ b/config/locales/es.yml
+@@ -1,5 +1,12 @@
+ ---
+ es:
++  api:
++    errors:
++      unauthorized: "Inicia sesión para continuar."
++      not_found: "No se pudo encontrar este elemento."
++      locked: "Este mazo está protegido con contraseña. Introduce su contraseña para continuar."
++      out_of_sync: "Esta respuesta ya se registró. Tu prueba se ha sincronizado."
++      bad_request: "Falta información obligatoria."
+   nav:
+     home: Inicio
+     explore: Explorar
+diff --git a/config/locales/fa.yml b/config/locales/fa.yml
+index c08a587..00b9c6c 100644
+--- a/config/locales/fa.yml
++++ b/config/locales/fa.yml
+@@ -1,5 +1,12 @@
+ ---
+ fa:
++  api:
++    errors:
++      unauthorized: "برای ادامه وارد شوید."
++      not_found: "این مورد پیدا نشد."
++      locked: "این دسته با گذرواژه محافظت شده است. برای ادامه گذرواژه را وارد کنید."
++      out_of_sync: "این پاسخ قبلاً ثبت شده است. آزمون شما همگام‌سازی شد."
++      bad_request: "برخی اطلاعات ضروری وارد نشده است."
+   nav:
+     home: خانه
+     explore: کاوش
+diff --git a/config/locales/fr.yml b/config/locales/fr.yml
+index bbb2ece..ef4bad0 100644
+--- a/config/locales/fr.yml
++++ b/config/locales/fr.yml
+@@ -1,5 +1,12 @@
+ ---
+ fr:
++  api:
++    errors:
++      unauthorized: "Connectez-vous pour continuer."
++      not_found: "Cet élément est introuvable."
++      locked: "Ce paquet est protégé par un mot de passe. Saisissez-le pour continuer."
++      out_of_sync: "Cette réponse a déjà été enregistrée. Votre quiz a été synchronisé."
++      bad_request: "Des informations obligatoires sont manquantes."
+   nav:
+     home: Accueil
+     explore: Explorer
+diff --git a/config/locales/pt.yml b/config/locales/pt.yml
+index 0da7f7a..7b9ef10 100644
+--- a/config/locales/pt.yml
++++ b/config/locales/pt.yml
+@@ -1,5 +1,12 @@
+ ---
+ pt:
++  api:
++    errors:
++      unauthorized: "Entre para continuar."
++      not_found: "Este item não foi encontrado."
++      locked: "Este baralho é protegido por senha. Digite a senha para continuar."
++      out_of_sync: "Esta resposta já foi registrada. Seu teste foi sincronizado."
++      bad_request: "Faltam informações obrigatórias."
+   nav:
+     home: Início
+     explore: Explorar
+diff --git a/config/locales/ru.yml b/config/locales/ru.yml
+index e4f7082..642657f 100644
+--- a/config/locales/ru.yml
++++ b/config/locales/ru.yml
+@@ -1,5 +1,12 @@
+ ---
+ ru:
++  api:
++    errors:
++      unauthorized: "Войдите, чтобы продолжить."
++      not_found: "Не удалось найти этот элемент."
++      locked: "Эта колода защищена паролем. Введите пароль, чтобы продолжить."
++      out_of_sync: "Этот ответ уже сохранён. Ваш тест синхронизирован."
++      bad_request: "Не хватает обязательных данных."
+   nav:
+     home: Главная
+     explore: Обзор
+diff --git a/config/locales/tr.yml b/config/locales/tr.yml
+index ff16454..2d7909a 100644
+--- a/config/locales/tr.yml
++++ b/config/locales/tr.yml
+@@ -1,5 +1,12 @@
+ ---
+ tr:
++  api:
++    errors:
++      unauthorized: "Devam etmek için giriş yapın."
++      not_found: "Bu öğe bulunamadı."
++      locked: "Bu deste parolayla korunuyor. Devam etmek için parolasını girin."
++      out_of_sync: "Bu yanıt zaten kaydedildi. Testiniz eşitlendi."
++      bad_request: "Bazı gerekli bilgiler eksik."
+   nav:
+     home: Ana Sayfa
+     explore: Keşfet
+diff --git a/config/routes.rb b/config/routes.rb
+index 7e2923c..0cd6d56 100644
+--- a/config/routes.rb
++++ b/config/routes.rb
+@@ -104,6 +104,20 @@ Rails.application.routes.draw do
+     end
+   end
+ 
++  namespace :api, defaults: { format: :json } do
++    namespace :v1 do
++      resource  :session,      only: [ :create, :destroy ]
++      resource  :registration, only: [ :create ]
++      resource  :me,           only: [ :show ], controller: "me"
++      resources :decks, only: [ :index, :show ] do
++        resources :test_sessions, only: [ :create ]
++      end
++      resources :test_sessions, only: [ :show ] do
++        resources :answers, only: [ :create ]
++      end
++    end
++  end
++
+   root "home#index"
+ 
+   mount LetterOpenerWeb::Engine, at: "/letter_opener" if Rails.env.development?
+diff --git a/spec/requests/api/v1/answers_spec.rb b/spec/requests/api/v1/answers_spec.rb
+new file mode 100644
+index 0000000..dcfd628
+--- /dev/null
++++ b/spec/requests/api/v1/answers_spec.rb
+@@ -0,0 +1,78 @@
++require "rails_helper"
++
++RSpec.describe "Api::V1::Answers", type: :request do
++  let(:user)    { create(:user) }
++  let(:headers) { auth_headers(user) }
++  let(:deck)    { create(:deck, user: user) }
++  let(:questions) do
++    [
++      { "flashcard_id" => 1, "type" => "written", "prompt" => "Capital of France?", "correct_answer" => "Paris", "options" => [] },
++      { "flashcard_id" => 2, "type" => "true_false", "prompt" => "2+2 → 4", "correct_answer" => "true", "options" => %w[true false] }
++    ]
++  end
++  let(:test_session) do
++    create(:test_session, user: user, deck: deck, questions_data: questions.to_json, questions_total: 2)
++  end
++
++  def answer(value, index)
++    post api_v1_test_session_answers_path(test_session),
++         params: { answer: value, question_index: index }, headers: headers, as: :json
++  end
++
++  it "grades a correct answer and advances" do
++    answer("paris", 0)
++
++    expect(response).to have_http_status(:ok)
++    expect(json).to include("correct" => true, "correct_answer" => "Paris")
++    expect(json["test_session"]).to include("current_index" => 1, "score" => 1, "finished" => false)
++    expect(json["test_session"]).not_to have_key("questions")
++  end
++
++  it "grades a wrong answer without scoring" do
++    answer("London", 0)
++
++    expect(json["correct"]).to be(false)
++    expect(test_session.reload.score).to eq(0)
++  end
++
++  it "finishes the session on the last question and awards progress" do
++    test_session.update!(current_index: 1)
++    expect(StreakUpdater).to receive(:call).with(user)
++    expect(BadgeAwarder).to receive(:call).with(user)
++
++    answer("true", 1)
++
++    expect(json["test_session"]).to include("finished" => true, "accuracy" => 50, "score" => 1)
++  end
++
++  it "returns 409 and does not score twice when the same answer is retried" do
++    answer("Paris", 0)
++    expect { answer("Paris", 0) }.not_to change { test_session.reload.score }
++
++    expect(response).to have_http_status(:conflict)
++    expect(json.dig("error", "code")).to eq("out_of_sync")
++    expect(json.dig("test_session", "current_index")).to eq(1)
++  end
++
++  it "returns 409 for a finished session" do
++    test_session.update!(finished_at: Time.current, current_index: 2)
++    answer("true", 2)
++
++    expect(response).to have_http_status(:conflict)
++  end
++
++  it "returns 400 without question_index" do
++    post api_v1_test_session_answers_path(test_session), params: { answer: "Paris" }, headers: headers, as: :json
++
++    expect(response).to have_http_status(:bad_request)
++    expect(json.dig("error", "param")).to eq("question_index")
++  end
++
++  it "returns 404 for another user's session" do
++    other_session = create(:test_session, deck: deck)
++    post api_v1_test_session_answers_path(other_session),
++         params: { answer: "A", question_index: 0 }, headers: headers, as: :json
++
++    expect(response).to have_http_status(:not_found)
++  end
++end
+diff --git a/spec/requests/api/v1/decks_spec.rb b/spec/requests/api/v1/decks_spec.rb
+new file mode 100644
+index 0000000..198a342
+--- /dev/null
++++ b/spec/requests/api/v1/decks_spec.rb
+@@ -0,0 +1,77 @@
++require "rails_helper"
++
++RSpec.describe "Api::V1::Decks", type: :request do
++  let(:user)    { create(:user) }
++  let(:other)   { create(:user) }
++  let(:headers) { auth_headers(user) }
++
++  describe "GET /api/v1/decks" do
++    it "lists only the current user's decks by default" do
++      mine = create(:deck, user: user)
++      create(:deck, :public, user: other)
++
++      get api_v1_decks_path, headers: headers
++
++      expect(response).to have_http_status(:ok)
++      expect(json["decks"].pluck("id")).to eq([ mine.id ])
++      expect(json["decks"].first["owned"]).to be(true)
++    end
++
++    it "lists public decks with cards for scope=explore" do
++      public_deck = create(:deck, :public, user: other)
++      create(:deck, :private, user: other)
++      create(:deck, visibility: "public", user: other)
++
++      get api_v1_decks_path, params: { scope: "explore" }, headers: headers
++
++      expect(json["decks"].pluck("id")).to eq([ public_deck.id ])
++      expect(json["decks"].first.dig("owner", "username")).to eq(other.username)
++    end
++
++    it "filters by search query" do
++      create(:deck, user: user, name: "Spanish verbs")
++      create(:deck, user: user, name: "Chemistry")
++
++      get api_v1_decks_path, params: { q: "spanish" }, headers: headers
++
++      expect(json["decks"].pluck("name")).to eq([ "Spanish verbs" ])
++    end
++
++    it "paginates 20 per page and reports the next page" do
++      create_list(:deck, 21, user: user)
++
++      get api_v1_decks_path, headers: headers
++
++      expect(json["decks"].size).to eq(20)
++      expect(json["meta"]).to include("page" => 1, "next_page" => 2, "count" => 21)
++    end
++
++    it "requires authentication" do
++      get api_v1_decks_path
++      expect(response).to have_http_status(:unauthorized)
++    end
++  end
++
++  describe "GET /api/v1/decks/:id" do
++    it "returns a public deck of another user" do
++      deck = create(:deck, :public, user: other)
++      get api_v1_deck_path(deck), headers: headers
++
++      expect(response).to have_http_status(:ok)
++      expect(json.dig("deck", "owned")).to be(false)
++    end
++
++    it "returns 403 for another user's private deck" do
++      deck = create(:deck, :private, user: other)
++      get api_v1_deck_path(deck), headers: headers
++
++      expect(response).to have_http_status(:forbidden)
++    end
++
++    it "returns 404 for a missing deck" do
++      get api_v1_deck_path(id: 0), headers: headers
++      expect(response).to have_http_status(:not_found)
++      expect(json.dig("error", "code")).to eq("not_found")
++    end
++  end
++end
+diff --git a/spec/requests/api/v1/registrations_spec.rb b/spec/requests/api/v1/registrations_spec.rb
+new file mode 100644
+index 0000000..b2de050
+--- /dev/null
++++ b/spec/requests/api/v1/registrations_spec.rb
+@@ -0,0 +1,23 @@
++require "rails_helper"
++
++RSpec.describe "Api::V1::Registrations", type: :request do
++  describe "POST /api/v1/registration" do
++    let(:params) { { email_address: "new@example.com", password: "password123", password_confirmation: "password123" } }
++
++    it "creates the user and returns a token" do
++      expect { post api_v1_registration_path, params: params, as: :json }.to change(User, :count).by(1)
++
++      expect(response).to have_http_status(:created)
++      expect(json["token"]).to be_present
++      expect(json.dig("user", "email_address")).to eq("new@example.com")
++    end
++
++    it "returns 422 with field errors for invalid data" do
++      post api_v1_registration_path, params: params.merge(password_confirmation: "nope"), as: :json
++
++      expect(response).to have_http_status(:unprocessable_content)
++      expect(json.dig("error", "code")).to eq("validation_failed")
++      expect(json.dig("error", "fields", "password_confirmation")).to be_present
++    end
++  end
++end
+diff --git a/spec/requests/api/v1/sessions_spec.rb b/spec/requests/api/v1/sessions_spec.rb
+new file mode 100644
+index 0000000..2d760c6
+--- /dev/null
++++ b/spec/requests/api/v1/sessions_spec.rb
+@@ -0,0 +1,74 @@
++require "rails_helper"
++
++RSpec.describe "Api::V1::Sessions", type: :request do
++  let(:user) { create(:user) }
++
++  describe "POST /api/v1/session" do
++    it "returns a token and the user for valid credentials" do
++      post api_v1_session_path, params: { email_address: user.email_address, password: "password123" }, as: :json
++
++      expect(response).to have_http_status(:created)
++      expect(json["token"]).to be_present
++      expect(json.dig("user", "email_address")).to eq(user.email_address)
++    end
++
++    it "creates a server-side session" do
++      expect {
++        post api_v1_session_path, params: { email_address: user.email_address, password: "password123" }, as: :json
++      }.to change(user.sessions, :count).by(1)
++    end
++
++    it "returns 401 for a wrong password" do
++      post api_v1_session_path, params: { email_address: user.email_address, password: "wrong-pass" }, as: :json
++
++      expect(response).to have_http_status(:unauthorized)
++      expect(json.dig("error", "code")).to eq("invalid_credentials")
++    end
++
++    it "issues a token that authenticates later requests" do
++      post api_v1_session_path, params: { email_address: user.email_address, password: "password123" }, as: :json
++      get api_v1_me_path, headers: { "Authorization" => "Bearer #{json['token']}" }
++
++      expect(response).to have_http_status(:ok)
++      expect(json.dig("user", "id")).to eq(user.id)
++    end
++  end
++
++  describe "DELETE /api/v1/session" do
++    it "revokes the token" do
++      headers = auth_headers(user)
++      delete api_v1_session_path, headers: headers
++      expect(response).to have_http_status(:no_content)
++
++      get api_v1_me_path, headers: headers
++      expect(response).to have_http_status(:unauthorized)
++    end
++  end
++
++  describe "token validation" do
++    it "rejects requests without a token" do
++      get api_v1_me_path
++      expect(response).to have_http_status(:unauthorized)
++      expect(json.dig("error", "code")).to eq("unauthorized")
++    end
++
++    it "rejects a tampered token" do
++      get api_v1_me_path, headers: { "Authorization" => "Bearer #{api_token_for(user)}x" }
++      expect(response).to have_http_status(:unauthorized)
++    end
++
++    it "rejects a token whose session is older than 90 days" do
++      headers = auth_headers(user)
++      travel 91.days do
++        get api_v1_me_path, headers: headers
++        expect(response).to have_http_status(:unauthorized)
++      end
++    end
++
++    it "rejects a cookie-session signed id used with a different purpose" do
++      session = user.sessions.create!
++      get api_v1_me_path, headers: { "Authorization" => "Bearer #{session.signed_id}" }
++      expect(response).to have_http_status(:unauthorized)
++    end
++  end
++end
+diff --git a/spec/requests/api/v1/test_sessions_spec.rb b/spec/requests/api/v1/test_sessions_spec.rb
+new file mode 100644
+index 0000000..47fb7ec
+--- /dev/null
++++ b/spec/requests/api/v1/test_sessions_spec.rb
+@@ -0,0 +1,92 @@
++require "rails_helper"
++
++RSpec.describe "Api::V1::TestSessions", type: :request do
++  let(:user)    { create(:user) }
++  let(:other)   { create(:user) }
++  let(:headers) { auth_headers(user) }
++  let(:deck)    { create(:deck, user: user) }
++
++  describe "POST /api/v1/decks/:deck_id/test_sessions" do
++    before { create_list(:flashcard, 5, deck: deck) }
++
++    it "creates a test session and returns questions without answers" do
++      expect { post api_v1_deck_test_sessions_path(deck), headers: headers }.to change(TestSession, :count).by(1)
++
++      expect(response).to have_http_status(:created)
++      session = json["test_session"]
++      expect(session["questions_total"]).to eq(5)
++      expect(session["questions"].size).to eq(5)
++      expect(session["questions"].pluck("index")).to eq([ 0, 1, 2, 3, 4 ])
++      expect(session["questions"]).to all(satisfy { |q| !q.key?("correct_answer") })
++    end
++
++    it "resumes the unfinished session for the same deck" do
++      post api_v1_deck_test_sessions_path(deck), headers: headers
++      first_id = json.dig("test_session", "id")
++
++      expect { post api_v1_deck_test_sessions_path(deck), headers: headers }.not_to change(TestSession, :count)
++      expect(json.dig("test_session", "id")).to eq(first_id)
++    end
++
++    it "starts a new session when restart=true" do
++      post api_v1_deck_test_sessions_path(deck), headers: headers
++
++      expect {
++        post api_v1_deck_test_sessions_path(deck), params: { restart: true }, headers: headers, as: :json
++      }.to change(TestSession, :count).by(1)
++    end
++
++    it "returns 422 for a deck without cards" do
++      empty = create(:deck, user: user)
++      post api_v1_deck_test_sessions_path(empty), headers: headers
++
++      expect(response).to have_http_status(:unprocessable_content)
++      expect(json.dig("error", "code")).to eq("empty_deck")
++    end
++
++    it "returns 403 for another user's private deck" do
++      private_deck = create(:deck, :private, user: other)
++      create(:flashcard, deck: private_deck)
++      post api_v1_deck_test_sessions_path(private_deck), headers: headers
++
++      expect(response).to have_http_status(:forbidden)
++    end
++
++    context "with a password-protected deck of another user" do
++      let(:locked_deck) { create(:deck, :password_protected, user: other) }
++
++      it "returns 423 without the password" do
++        post api_v1_deck_test_sessions_path(locked_deck), headers: headers
++        expect(response).to have_http_status(:locked)
++        expect(json.dig("error", "code")).to eq("locked")
++      end
++
++      it "returns 423 with a wrong password" do
++        post api_v1_deck_test_sessions_path(locked_deck), params: { password: "nope" }, headers: headers, as: :json
++        expect(response).to have_http_status(:locked)
++      end
++
++      it "creates the session with the correct password" do
++        post api_v1_deck_test_sessions_path(locked_deck), params: { password: "secret123" }, headers: headers, as: :json
++        expect(response).to have_http_status(:created)
++      end
++    end
++  end
++
++  describe "GET /api/v1/test_sessions/:id" do
++    it "returns the user's session" do
++      test_session = create(:test_session, user: user, deck: deck)
++      get api_v1_test_session_path(test_session), headers: headers
++
++      expect(response).to have_http_status(:ok)
++      expect(json.dig("test_session", "id")).to eq(test_session.id)
++    end
++
++    it "returns 404 for another user's session" do
++      test_session = create(:test_session, user: other, deck: deck)
++      get api_v1_test_session_path(test_session), headers: headers
++
++      expect(response).to have_http_status(:not_found)
++    end
++  end
++end
+diff --git a/spec/services/decks/test_answer_service_spec.rb b/spec/services/decks/test_answer_service_spec.rb
+new file mode 100644
+index 0000000..64b1be2
+--- /dev/null
++++ b/spec/services/decks/test_answer_service_spec.rb
+@@ -0,0 +1,40 @@
++require "rails_helper"
++
++RSpec.describe Decks::TestAnswerService do
++  let(:questions) do
++    [
++      { "type" => "written", "prompt" => "Q1", "correct_answer" => "A1", "options" => [] },
++      { "type" => "written", "prompt" => "Q2", "correct_answer" => "A2", "options" => [] }
++    ]
++  end
++  let(:test_session) { create(:test_session, questions_data: questions.to_json, questions_total: 2) }
++
++  it "records a correct answer and moves to the next question" do
++    result = described_class.call(test_session:, answer: "a1")
++
++    expect(result.status).to eq(:answered)
++    expect(result.correct).to be(true)
++    expect(result.question["prompt"]).to eq("Q1")
++    expect(test_session.reload).to have_attributes(score: 1, current_index: 1, finished_at: nil)
++  end
++
++  it "finishes on the last question" do
++    test_session.update!(current_index: 1)
++    result = described_class.call(test_session:, answer: "wrong")
++
++    expect(result).to be_finished
++    expect(test_session.reload).to have_attributes(score: 0, current_index: 2)
++    expect(test_session.finished_at).to be_present
++  end
++
++  it "is out of sync when question_index does not match" do
++    result = described_class.call(test_session:, answer: "A1", question_index: "1")
++
++    expect(result).to be_out_of_sync
++    expect(test_session.reload.current_index).to eq(0)
++  end
++
++  it "accepts a matching question_index given as a string" do
++    expect(described_class.call(test_session:, answer: "A1", question_index: "0").status).to eq(:answered)
++  end
++end
+diff --git a/spec/support/api_helpers.rb b/spec/support/api_helpers.rb
+new file mode 100644
+index 0000000..5d02a74
+--- /dev/null
++++ b/spec/support/api_helpers.rb
+@@ -0,0 +1,15 @@
++module ApiHelpers
++  def api_token_for(user)
++    user.sessions.create!.signed_id(purpose: Api::V1::BaseController::TOKEN_PURPOSE)
++  end
++
++  def auth_headers(user)
++    { "Authorization" => "Bearer #{api_token_for(user)}" }
++  end
++
++  def json = response.parsed_body
++end
++
++RSpec.configure do |config|
++  config.include ApiHelpers, type: :request
++end
+-- 
+2.54.0
+
