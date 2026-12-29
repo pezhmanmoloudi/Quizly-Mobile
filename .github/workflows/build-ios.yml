@@ -1,0 +1,170 @@
+name: Build iOS IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      signing:
+        description: "auto = signed if all secrets exist, else unsigned. signed = fail if secrets are missing. unsigned = always unsigned"
+        type: choice
+        options: [auto, signed, unsigned]
+        default: auto
+      api_mode:
+        description: "mock = built-in sample data (works today). live = needs a server with the Quizly /api/v1"
+        type: choice
+        options: [mock, live]
+        default: mock
+      api_base_url:
+        description: "Server URL for live mode (https://...)"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+env:
+  FLUTTER_VERSION: 3.50.1
+  SIGNING: ${{ inputs.signing }}
+  API_MODE: ${{ inputs.api_mode }}
+  API_BASE_URL: ${{ inputs.api_base_url }}
+  IOS_CERTIFICATE_P12_BASE64: ${{ secrets.IOS_CERTIFICATE_P12_BASE64 }}
+  IOS_CERTIFICATE_PASSWORD: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+  IOS_PROVISIONING_PROFILE_BASE64: ${{ secrets.IOS_PROVISIONING_PROFILE_BASE64 }}
+  IOS_TEAM_ID: ${{ secrets.IOS_TEAM_ID }}
+  IOS_BUNDLE_ID: ${{ vars.IOS_BUNDLE_ID || 'com.quizly.quizlyMobile' }}
+  IOS_EXPORT_METHOD: ${{ vars.IOS_EXPORT_METHOD || 'release-testing' }}
+
+jobs:
+  ipa:
+    name: IPA
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Preflight (signing secrets, Xcode, CocoaPods)
+        id: preflight
+        run: |
+          missing=()
+          for name in IOS_CERTIFICATE_P12_BASE64 IOS_CERTIFICATE_PASSWORD IOS_PROVISIONING_PROFILE_BASE64 IOS_TEAM_ID; do
+            if [ -z "${!name}" ]; then missing+=("$name"); fi
+          done
+
+          flutter pub get
+          flutter build ios --config-only --release --no-codesign > /dev/null
+          if [ -f ios/Podfile ]; then
+            deps="CocoaPods (ios/Podfile)"
+            if ! command -v pod > /dev/null; then
+              echo "::error::ios/Podfile exists but CocoaPods is not installed on this runner. Install it (gem install cocoapods) or migrate plugins to Swift Package Manager."
+              exit 1
+            fi
+            (cd ios && pod install)
+          else
+            deps="Swift Package Manager (no CocoaPods needed)"
+          fi
+
+          if [ "$SIGNING" = "unsigned" ] || { [ "$SIGNING" = "auto" ] && [ ${#missing[@]} -gt 0 ]; }; then
+            signed=false
+            output="UNSIGNED IPA (re-sign with Sideloadly/AltStore to install)"
+          elif [ ${#missing[@]} -gt 0 ]; then
+            signed=false
+            output="❌ none: signing=signed but secrets are missing"
+          else
+            signed=true
+            output="signed IPA ($IOS_EXPORT_METHOD)"
+          fi
+
+          {
+            echo "### 🍎 iOS build preflight"
+            echo "| Check | Result |"
+            echo "|---|---|"
+            echo "| Xcode | $(xcodebuild -version | head -1) |"
+            echo "| Dependencies | $deps |"
+            echo "| Signing mode requested | \`$SIGNING\` |"
+            echo "| Missing signing secrets | ${missing[*]:-none} |"
+            echo "| Output | $output |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$SIGNING" = "signed" ] && [ ${#missing[@]} -gt 0 ]; then
+            echo "::error::signing=signed but these repository secrets are missing: ${missing[*]}. Add them under Settings → Secrets and variables → Actions, or run with signing=auto/unsigned."
+            exit 1
+          fi
+          if [ "$signed" = false ] && [ "$SIGNING" = "auto" ]; then
+            echo "::warning::Missing iOS signing secrets (${missing[*]}). Building an UNSIGNED .ipa that cannot be installed until it is re-signed."
+          fi
+          if [ "$API_MODE" = "live" ] && [ -z "$API_BASE_URL" ]; then
+            echo "::error::api_mode=live needs api_base_url."
+            exit 1
+          fi
+          echo "signed=$signed" >> "$GITHUB_OUTPUT"
+
+      - name: Install certificate and provisioning profile
+        if: steps.preflight.outputs.signed == 'true'
+        run: |
+          KEYCHAIN="$RUNNER_TEMP/build.keychain-db"
+          KEYCHAIN_PASSWORD="$(uuidgen)"
+          echo "$IOS_CERTIFICATE_P12_BASE64" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          echo "$IOS_PROVISIONING_PROFILE_BASE64" | base64 --decode > "$RUNNER_TEMP/profile.mobileprovision"
+
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN"
+          security import "$RUNNER_TEMP/cert.p12" -P "$IOS_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$KEYCHAIN"
+          security set-key-partition-list -S apple-tool:,apple: -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN" > /dev/null
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+
+          security cms -D -i "$RUNNER_TEMP/profile.mobileprovision" > "$RUNNER_TEMP/profile.plist"
+          PROFILE_UUID=$(/usr/libexec/PlistBuddy -c "Print UUID" "$RUNNER_TEMP/profile.plist")
+          PROFILE_NAME=$(/usr/libexec/PlistBuddy -c "Print Name" "$RUNNER_TEMP/profile.plist")
+          for dir in "$HOME/Library/MobileDevice/Provisioning Profiles" "$HOME/Library/Developer/Xcode/UserData/Provisioning Profiles"; do
+            mkdir -p "$dir"
+            cp "$RUNNER_TEMP/profile.mobileprovision" "$dir/$PROFILE_UUID.mobileprovision"
+          done
+
+          /usr/libexec/PlistBuddy -c "Add :method string $IOS_EXPORT_METHOD" \
+            -c "Add :teamID string $IOS_TEAM_ID" \
+            -c "Add :signingStyle string manual" \
+            -c "Add :provisioningProfiles dict" \
+            -c "Add :provisioningProfiles:$IOS_BUNDLE_ID string $PROFILE_UUID" \
+            "$RUNNER_TEMP/ExportOptions.plist"
+          echo "PROFILE_NAME=$PROFILE_NAME" >> "$GITHUB_ENV"
+
+      - name: Build signed IPA
+        if: steps.preflight.outputs.signed == 'true'
+        env:
+          FLUTTER_XCODE_CODE_SIGN_STYLE: Manual
+          FLUTTER_XCODE_DEVELOPMENT_TEAM: ${{ secrets.IOS_TEAM_ID }}
+          FLUTTER_XCODE_CODE_SIGN_IDENTITY: ${{ vars.IOS_CODE_SIGN_IDENTITY || 'Apple Distribution' }}
+          FLUTTER_XCODE_PRODUCT_BUNDLE_IDENTIFIER: ${{ vars.IOS_BUNDLE_ID || 'com.quizly.quizlyMobile' }}
+        run: |
+          export FLUTTER_XCODE_PROVISIONING_PROFILE_SPECIFIER="$PROFILE_NAME"
+          args=(--release --build-number="$GITHUB_RUN_NUMBER" --dart-define=API_MODE="$API_MODE"
+                --export-options-plist="$RUNNER_TEMP/ExportOptions.plist")
+          if [ -n "$API_BASE_URL" ]; then args+=(--dart-define=API_BASE_URL="$API_BASE_URL"); fi
+          flutter build ipa "${args[@]}"
+          mkdir -p dist
+          cp build/ios/ipa/*.ipa "dist/quizly-$API_MODE-$GITHUB_RUN_NUMBER.ipa"
+
+      - name: Build unsigned IPA
+        if: steps.preflight.outputs.signed != 'true'
+        run: |
+          args=(--release --no-codesign --build-number="$GITHUB_RUN_NUMBER" --dart-define=API_MODE="$API_MODE")
+          if [ -n "$API_BASE_URL" ]; then args+=(--dart-define=API_BASE_URL="$API_BASE_URL"); fi
+          flutter build ios "${args[@]}"
+          mkdir -p dist/Payload
+          cp -R build/ios/iphoneos/Runner.app dist/Payload/
+          (cd dist && zip -qry "quizly-$API_MODE-$GITHUB_RUN_NUMBER-unsigned.ipa" Payload && rm -rf Payload)
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: quizly-ios-ipa
+          path: dist/*.ipa
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Remove signing keychain
+        if: always() && steps.preflight.outputs.signed == 'true'
+        run: security delete-keychain "$RUNNER_TEMP/build.keychain-db" || true
